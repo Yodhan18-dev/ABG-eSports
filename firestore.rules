@@ -1,0 +1,74 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function myRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+    function isOwner() {
+      return isSignedIn() && myRole() == 'owner';
+    }
+    function isStaff() {
+      return isSignedIn() && (myRole() == 'owner' || myRole() == 'admin');
+    }
+
+    // ---------------------------------------------------------------
+    // users — each player manages their own doc; role is fixed to
+    // "user" on self-registration so nobody can grant themselves
+    // owner/admin from the client. Owner can manage any user doc
+    // (e.g. to provision the admin/owner accounts).
+    // ---------------------------------------------------------------
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isStaff());
+      allow create: if isSignedIn() && request.auth.uid == userId
+                    && request.resource.data.role == 'user';
+      allow update, delete: if isOwner();
+    }
+
+    // ---------------------------------------------------------------
+    // matches — public read (it's a public tournament board),
+    // only the owner may create/edit/delete.
+    // ---------------------------------------------------------------
+    match /matches/{matchId} {
+      allow read: if true;
+      allow create, update, delete: if isOwner();
+    }
+
+    // ---------------------------------------------------------------
+    // registrations — a player may create their own registration;
+    // accepted teams are publicly readable (Players tab), a player
+    // may read their own registration regardless of status, staff
+    // may read everything. Only staff can change status or remove
+    // a team; a player may never edit after submitting.
+    // ---------------------------------------------------------------
+    match /registrations/{regId} {
+      allow read: if resource.data.status == 'accepted'
+                  || (isSignedIn() && (request.auth.uid == resource.data.userId || isStaff()));
+      allow create: if isSignedIn() && myRole() == 'user'
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.status == 'pending';
+      allow update: if isStaff();
+      allow delete: if isStaff();
+    }
+
+    // ---------------------------------------------------------------
+    // results — public read, owner-only write.
+    // ---------------------------------------------------------------
+    match /results/{resultId} {
+      allow read: if true;
+      allow create, update, delete: if isOwner();
+    }
+
+    // ---------------------------------------------------------------
+    // supportInfo — single "main" doc, public read, owner-only write.
+    // ---------------------------------------------------------------
+    match /supportInfo/{docId} {
+      allow read: if true;
+      allow write: if isOwner();
+    }
+  }
+}
